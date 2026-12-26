@@ -59,7 +59,6 @@
       padding-top: calc(var(--safe-top) + 12px);
       padding-bottom: calc(84px + var(--safe-bottom));
     }
-    /* 단일 네모 3D 플립 카드 (iOS Safari 최적화) */
     .perspective {
       perspective: 1200px;
       -webkit-perspective: 1200px;
@@ -91,23 +90,14 @@
       transform: rotateY(180deg) translateZ(0);
       -webkit-transform: rotateY(180deg) translateZ(0);
     }
-    .no-scrollbar::-webkit-scrollbar {
-      display: none;
-    }
-    .no-scrollbar {
-      -ms-overflow-style: none;
-      scrollbar-width: none;
-    }
-    .bottom-nav {
-      padding-bottom: calc(8px + var(--safe-bottom));
-    }
+    .no-scrollbar::-webkit-scrollbar { display: none; }
+    .no-scrollbar { -ms-overflow-style: none; scrollbar-width: none; }
+    .bottom-nav { padding-bottom: calc(8px + var(--safe-bottom)); }
     @keyframes slideUpFade {
       0% { opacity: 0; transform: translate(-50%, 16px); }
       100% { opacity: 1; transform: translate(-50%, 0); }
     }
-    .toast-enter {
-      animation: slideUpFade 0.25s ease-out forwards;
-    }
+    .toast-enter { animation: slideUpFade 0.25s ease-out forwards; }
     .modal-backdrop {
       background: rgba(15, 23, 42, 0.45);
       backdrop-filter: blur(4px);
@@ -123,7 +113,7 @@
         </div>
         <div>
           <h1 class="text-lg font-extrabold tracking-tight text-slate-900 leading-tight">VocabFlow</h1>
-          <p id="header-subtitle" class="text-[11px] font-medium text-slate-500">오늘도 한 걸음씩 영단어 암기</p>
+          <p id="header-subtitle" class="text-[11px] font-medium text-slate-500">퀴즈까지 풀어야 진짜 학습 완료</p>
         </div>
       </div>
       <div class="flex items-center gap-2">
@@ -257,24 +247,19 @@
     /*************************************************************************
      * 1. State & LocalStorage Persistence
      *************************************************************************/
-    const STORAGE_KEY = 'vocabflow_data_v1';
-    const REVIEW_INTERVALS = [1, 2, 7, 30]; // 에빙하우스 망각곡선 간격 (일)
+    const STORAGE_KEY = 'vocabflow_data_v2';
+    const WRONG_REVIEW_INTERVALS = [2, 7, 30]; // 틀렸던 단어 반복 복습 간격 (일)
+    const STARRED_GROUP_KEY = '__STARRED__';
 
     function getTodayStr() {
       const d = new Date();
-      const y = d.getFullYear();
-      const m = String(d.getMonth() + 1).padStart(2, '0');
-      const day = String(d.getDate()).padStart(2, '0');
-      return `${y}-${m}-${day}`;
+      return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
     }
 
     function addDays(dateStr, days) {
       const d = new Date(dateStr + 'T00:00:00');
       d.setDate(d.getDate() + days);
-      const y = d.getFullYear();
-      const m = String(d.getMonth() + 1).padStart(2, '0');
-      const day = String(d.getDate()).padStart(2, '0');
-      return `${y}-${m}-${day}`;
+      return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
     }
 
     function defaultState() {
@@ -284,6 +269,7 @@
           dailyGoal: 30,
           todayDate: getTodayStr(),
           todayCount: 0,
+          todayBatchIds: [],
           streak: 0,
           lastStudyDate: null
         },
@@ -299,31 +285,34 @@
 
     function loadState() {
       try {
-        const raw = localStorage.getItem(STORAGE_KEY);
+        const raw = localStorage.getItem(STORAGE_KEY) || localStorage.getItem('vocabflow_data_v1');
         if (!raw) return defaultState();
         const parsed = JSON.parse(raw);
         const def = defaultState();
         const words = Array.isArray(parsed.words) ? parsed.words.map(w => ({
           ...w,
-          // 기존 데이터 호환: 한 번도 본 적 없는 단어(seen 미지정 & stage 0 & 오답 아님)는 복습 대상에서 제외
-          seen: w.seen !== undefined ? w.seen : (w.stage > 0 || w.isWrong || w.mastered ? true : false),
-          nextReviewDate: (w.seen || w.stage > 0 || w.isWrong || w.mastered) ? w.nextReviewDate : null
+          quizzed: Boolean(w.quizzed || w.stage > 0 || w.mastered || w.isWrong),
+          wrongCount: Number(w.wrongCount || (w.isWrong ? 1 : 0)),
+          hasBeenWrong: Boolean(w.hasBeenWrong || w.isWrong || (w.wrongCount && w.wrongCount > 0)),
+          starred: Boolean(w.starred),
+          stage: Number(w.stage || 0),
+          isWrong: Boolean(w.isWrong),
+          mastered: Boolean(w.mastered),
+          nextReviewDate: w.nextReviewDate || null
         })) : [];
-        const merged = {
-          words,
-          stats: { ...def.stats, ...(parsed.stats || {}) },
-          settings: { ...def.settings, ...(parsed.settings || {}) }
-        };
+
+        const stats = { ...def.stats, ...(parsed.stats || {}) };
         const today = getTodayStr();
-        if (merged.stats.todayDate !== today) {
+        if (stats.todayDate !== today) {
           const yesterday = addDays(today, -1);
-          if (merged.stats.lastStudyDate !== yesterday && merged.stats.lastStudyDate !== today) {
-            merged.stats.streak = 0;
+          if (stats.lastStudyDate !== yesterday && stats.lastStudyDate !== today) {
+            stats.streak = 0;
           }
-          merged.stats.todayDate = today;
-          merged.stats.todayCount = 0;
+          stats.todayDate = today;
+          stats.todayCount = 0;
+          stats.todayBatchIds = [];
         }
-        return merged;
+        return { words, stats, settings: { ...def.settings, ...(parsed.settings || {}) } };
       } catch (e) {
         return defaultState();
       }
@@ -338,20 +327,18 @@
       updateNavBadge();
     }
 
-    function recordStudyActivity(amount = 1) {
+    function recordQuizActivity(amount = 1) {
       const today = getTodayStr();
       const yesterday = addDays(today, -1);
       if (appState.stats.todayDate !== today) {
         appState.stats.todayDate = today;
         appState.stats.todayCount = 0;
+        appState.stats.todayBatchIds = [];
       }
       appState.stats.todayCount += amount;
       if (appState.stats.lastStudyDate !== today) {
-        if (appState.stats.lastStudyDate === yesterday) {
-          appState.stats.streak += 1;
-        } else {
-          appState.stats.streak = 1;
-        }
+        if (appState.stats.lastStudyDate === yesterday) appState.stats.streak += 1;
+        else appState.stats.streak = 1;
         appState.stats.lastStudyDate = today;
       }
       saveState();
@@ -360,9 +347,38 @@
     function updateDailyGoal(val) {
       const num = Math.max(5, Math.min(200, Number(val) || 30));
       appState.stats.dailyGoal = num;
+      appState.stats.todayBatchIds = [];
+      ensureTodayBatch();
       saveState();
       showToast(`하루 학습량을 ${num}개로 설정했어요!`);
-      if (fcState.customMode === null) buildFlashcardDeck(true);
+      if (fcState.group === 'TODAY') buildFlashcardDeck(true);
+      render();
+    }
+
+    function ensureTodayBatch() {
+      const goal = appState.stats.dailyGoal || 30;
+      const validIds = new Set(appState.words.map(w => w.id));
+      let batchIds = (appState.stats.todayBatchIds || []).filter(id => validIds.has(id));
+      if (batchIds.length === 0) {
+        const unquizzed = appState.words.filter(w => !w.quizzed);
+        batchIds = unquizzed.slice(0, goal).map(w => w.id);
+        appState.stats.todayBatchIds = batchIds;
+        saveState();
+      }
+      return batchIds.map(id => appState.words.find(w => w.id === id)).filter(Boolean);
+    }
+
+    function assignNextBatch() {
+      const goal = appState.stats.dailyGoal || 30;
+      const unquizzed = appState.words.filter(w => !w.quizzed);
+      if (unquizzed.length === 0) {
+        showToast('모든 단어를 한 번씩 다 풀었어요! 🎉');
+        return;
+      }
+      appState.stats.todayBatchIds = unquizzed.slice(0, goal).map(w => w.id);
+      saveState();
+      showToast(`다음 단어 ${appState.stats.todayBatchIds.length}개를 가져왔어요!`, 'success');
+      if (currentTab === 'flashcard') buildFlashcardDeck(true);
       render();
     }
 
@@ -372,29 +388,30 @@
     let currentTab = 'home';
 
     let fcState = {
-      group: 'ALL',
+      group: 'TODAY', // 'TODAY' | STARRED_GROUP_KEY | 'ALL' | 그룹명
       shuffle: false,
       cloze: false,
       deck: [],
       index: 0,
       flipped: false,
-      customMode: null, // null | 'review' | 'wrong'
-      sessionDone: false
+      customMode: null // null | 'review' | 'wrong'
     };
 
     let quizState = {
       phase: 'setup',
-      scope: 'ALL',
-      count: 10,
+      scope: 'TODAY', // 'TODAY' | 'WRONG' | 'REVIEW' | STARRED_GROUP_KEY | 'ALL' | 그룹명
+      count: 'ALL',
       questions: [],
       index: 0,
       selected: null,
       answered: false,
+      unsureChecked: false,
       correctCount: 0,
-      wrongWords: []
+      wrongWords: [],
+      sessionMode: 'normal' // 'normal' | 'review' | 'wrong'
     };
 
-    let reviewSubTab = 'due';
+    let reviewSubTab = 'wrong';
     let activeWordGroup = null;
     let wordsSearch = '';
 
@@ -409,33 +426,27 @@
       el.textContent = msg;
       container.innerHTML = '';
       container.appendChild(el);
-      setTimeout(() => {
-        if (el.parentNode === container) container.removeChild(el);
-      }, 2200);
+      setTimeout(() => { if (el.parentNode === container) container.removeChild(el); }, 2200);
     }
 
     function escapeHtml(str) {
       if (str === null || str === undefined) return '';
       return String(str)
-        .replace(/&/g, '&amp;')
-        .replace(/</g, '&lt;')
-        .replace(/>/g, '&gt;')
-        .replace(/"/g, '&quot;')
-        .replace(/'/g, '&#39;');
+        .replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;')
+        .replace(/"/g, '&quot;').replace(/'/g, '&#39;');
     }
 
-    // 한 번 이상 본 단어(seen === true) 중에서 오늘 복습할 날짜가 된 단어만 반환
     function getDueWords() {
       const today = getTodayStr();
-      return appState.words.filter(w => w.seen === true && w.nextReviewDate && w.nextReviewDate <= today && !w.mastered);
+      return appState.words.filter(w => w.quizzed === true && w.nextReviewDate && w.nextReviewDate <= today && !w.mastered && !w.isWrong);
     }
 
     function getWrongWords() {
-      return appState.words.filter(w => w.isWrong);
+      return appState.words.filter(w => w.isWrong === true);
     }
 
-    function getUnseenWords(group = 'ALL') {
-      return appState.words.filter(w => !w.seen && (group === 'ALL' || (w.group || '기본') === group));
+    function getStarredWords() {
+      return appState.words.filter(w => w.starred === true);
     }
 
     function getGroups() {
@@ -448,11 +459,23 @@
       return appState.words.filter(w => (w.group || '기본') === groupName).length;
     }
 
+    function toggleStar(id, rerender = true) {
+      const target = appState.words.find(w => w.id === id);
+      if (!target) return;
+      target.starred = !target.starred;
+      saveState();
+      showToast(target.starred ? '★ 별표 그룹에 추가했어요!' : '별표를 해제했어요.');
+      if (fcState.group === STARRED_GROUP_KEY && !target.starred) {
+        buildFlashcardDeck(false);
+      }
+      if (rerender) render();
+    }
+
     function updateNavBadge() {
       const badge = document.getElementById('nav-review-badge');
-      const dueCount = getDueWords().length;
-      if (dueCount > 0) {
-        badge.textContent = dueCount > 99 ? '99+' : dueCount;
+      const totalReview = getDueWords().length + getWrongWords().length;
+      if (totalReview > 0) {
+        badge.textContent = totalReview > 99 ? '99+' : totalReview;
         badge.classList.remove('hidden');
       } else {
         badge.classList.add('hidden');
@@ -471,15 +494,21 @@
         if (options.customMode !== undefined) {
           fcState.customMode = options.customMode;
           buildFlashcardDeck(true);
+        } else if (options.group !== undefined) {
+          fcState.customMode = null;
+          fcState.group = options.group;
+          buildFlashcardDeck(true);
         } else if (fcState.deck.length === 0) {
           buildFlashcardDeck(true);
         }
       }
-      if (tab === 'quiz' && options.scope) {
-        quizState.phase = 'setup';
-        quizState.scope = options.scope;
+      if (tab === 'quiz') {
+        if (options.scope) {
+          quizState.phase = 'setup';
+          quizState.scope = options.scope;
+          quizState.count = 'ALL';
+        }
       }
-
       render();
       window.scrollTo({ top: 0, behavior: 'instant' });
     }
@@ -499,7 +528,6 @@
         const utter = new SpeechSynthesisUtterance(text);
         utter.lang = appState.settings.ttsAccent || 'en-US';
         utter.rate = appState.settings.ttsRate || 1.0;
-
         const voices = window.speechSynthesis.getVoices();
         if (voices && voices.length) {
           const match = voices.find(v => v.lang === utter.lang) ||
@@ -509,27 +537,9 @@
         window.speechSynthesis.speak(utter);
       } catch (e) {}
     }
-
-    function toggleTtsEnabled() {
-      appState.settings.ttsEnabled = !appState.settings.ttsEnabled;
-      saveState();
-      showToast(appState.settings.ttsEnabled ? '자동 발음 켜짐' : '자동 발음 꺼짐');
-      render();
-    }
-
-    function toggleTtsRate() {
-      appState.settings.ttsRate = appState.settings.ttsRate === 1.0 ? 0.8 : 1.0;
-      saveState();
-      showToast(`발음 속도: ${appState.settings.ttsRate}x`);
-      render();
-    }
-
-    function toggleTtsAccent() {
-      appState.settings.ttsAccent = appState.settings.ttsAccent === 'en-US' ? 'en-GB' : 'en-US';
-      saveState();
-      showToast(appState.settings.ttsAccent === 'en-US' ? '미국식 억양 (US)' : '영국식 억양 (UK)');
-      render();
-    }
+    function toggleTtsEnabled() { appState.settings.ttsEnabled = !appState.settings.ttsEnabled; saveState(); showToast(appState.settings.ttsEnabled ? '자동 발음 켜짐' : '자동 발음 꺼짐'); render(); }
+    function toggleTtsRate() { appState.settings.ttsRate = appState.settings.ttsRate === 1.0 ? 0.8 : 1.0; saveState(); showToast(`발음 속도: ${appState.settings.ttsRate}x`); render(); }
+    function toggleTtsAccent() { appState.settings.ttsAccent = appState.settings.ttsAccent === 'en-US' ? 'en-GB' : 'en-US'; saveState(); showToast(appState.settings.ttsAccent === 'en-US' ? '미국식 억양 (US)' : '영국식 억양 (UK)'); render(); }
 
     /*************************************************************************
      * 4. Sample Data, Excel Import Mapping & Group Management
@@ -548,51 +558,34 @@
         { word: 'confirm', meaning: '확인하다', example: 'Please confirm your reservation by email.', group: 'Day 2' },
         { word: 'priority', meaning: '우선순위', example: 'Health should always be your top priority.', group: 'Day 2' }
       ];
-
       let added = 0;
       samples.forEach((s, idx) => {
-        const exists = appState.words.some(w => w.word.toLowerCase() === s.word.toLowerCase());
-        if (!exists) {
+        if (!appState.words.some(w => w.word.toLowerCase() === s.word.toLowerCase())) {
           appState.words.push({
             id: `w_${Date.now()}_${idx}_${Math.random().toString(36).slice(2, 6)}`,
-            word: s.word,
-            meaning: s.meaning,
-            example: s.example,
-            group: s.group,
-            stage: 0,
-            seen: false,
-            mastered: false,
-            isWrong: false,
-            nextReviewDate: null,
-            createdAt: today
+            word: s.word, meaning: s.meaning, example: s.example, group: s.group,
+            quizzed: false, wrongCount: 0, hasBeenWrong: false, starred: false,
+            stage: 0, mastered: false, isWrong: false, nextReviewDate: null, createdAt: today
           });
           added++;
         }
       });
+      ensureTodayBatch();
       saveState();
       showToast(added > 0 ? `샘플 단어 ${added}개를 추가했어요!` : '샘플 단어가 이미 모두 들어있어요.', added > 0 ? 'success' : 'info');
       render();
     }
 
     function getExcelColLetter(idx) {
-      let s = '';
-      let n = idx;
-      while (n >= 0) {
-        s = String.fromCharCode((n % 26) + 65) + s;
-        n = Math.floor(n / 26) - 1;
-      }
+      let s = '', n = idx;
+      while (n >= 0) { s = String.fromCharCode((n % 26) + 65) + s; n = Math.floor(n / 26) - 1; }
       return s;
     }
 
     function handleFileUpload(event) {
       const file = event.target.files[0];
       if (!file) return;
-
-      if (typeof XLSX === 'undefined') {
-        showToast('엑셀 파서를 불러오지 못했습니다.', 'error');
-        return;
-      }
-
+      if (typeof XLSX === 'undefined') { showToast('엑셀 파서를 불러오지 못했습니다.', 'error'); return; }
       const reader = new FileReader();
       reader.onload = function (e) {
         try {
@@ -600,20 +593,13 @@
           const workbook = XLSX.read(data, { type: 'array' });
           const firstSheet = workbook.Sheets[workbook.SheetNames[0]];
           const rows = XLSX.utils.sheet_to_json(firstSheet, { header: 1, defval: '' });
-
           const cleaned = rows.filter(r => Array.isArray(r) && r.some(cell => String(cell ?? '').trim() !== ''));
-          if (!cleaned.length) {
-            showToast('파일에 데이터가 없습니다.', 'error');
-            return;
-          }
-
+          if (!cleaned.length) { showToast('파일에 데이터가 없습니다.', 'error'); return; }
           pendingImportRows = cleaned;
           pendingImportFileName = file.name.replace(/\.(xlsx|xls|csv)$/i, '').trim() || '업로드';
-
           document.getElementById('import-file-info').textContent = `파일: ${file.name} (총 ${cleaned.length}줄)`;
           document.getElementById('import-group-name').value = pendingImportFileName;
           document.getElementById('import-has-header').checked = true;
-
           renderImportPreview();
           document.getElementById('import-modal').classList.remove('hidden');
           if (window.lucide) window.lucide.createIcons();
@@ -629,20 +615,14 @@
       const hasHeader = document.getElementById('import-has-header').checked;
       const previewRows = pendingImportRows.slice(0, 3);
       const maxCols = Math.max(...previewRows.map(r => r.length), 1);
-
       const table = document.getElementById('import-preview-table');
       let html = '<thead class="bg-slate-100 text-slate-600"><tr>';
-      for (let c = 0; c < maxCols; c++) {
-        html += `<th class="px-2.5 py-1.5 font-bold border-b border-r border-slate-200 whitespace-nowrap">${getExcelColLetter(c)}열</th>`;
-      }
+      for (let c = 0; c < maxCols; c++) html += `<th class="px-2.5 py-1.5 font-bold border-b border-r border-slate-200 whitespace-nowrap">${getExcelColLetter(c)}열</th>`;
       html += '</tr></thead><tbody>';
       previewRows.forEach((row, rIdx) => {
         const isHeaderRow = hasHeader && rIdx === 0;
         html += `<tr class="${isHeaderRow ? 'bg-indigo-50/70 font-bold text-brand-700' : 'bg-white text-slate-700'}">`;
-        for (let c = 0; c < maxCols; c++) {
-          const val = String(row[c] ?? '').trim();
-          html += `<td class="px-2.5 py-1.5 border-b border-r border-slate-200 whitespace-nowrap max-w-[140px] truncate">${escapeHtml(val || '-')}</td>`;
-        }
+        for (let c = 0; c < maxCols; c++) html += `<td class="px-2.5 py-1.5 border-b border-r border-slate-200 whitespace-nowrap max-w-[140px] truncate">${escapeHtml(String(row[c] ?? '').trim() || '-')}</td>`;
         html += '</tr>';
       });
       html += '</tbody>';
@@ -651,18 +631,13 @@
       const labels = [];
       for (let c = 0; c < maxCols; c++) {
         const sample = hasHeader && pendingImportRows[0] ? String(pendingImportRows[0][c] ?? '').trim() : '';
-        const txt = sample ? `${getExcelColLetter(c)}열 (${sample.slice(0, 14)})` : `${getExcelColLetter(c)}열`;
-        labels.push({ idx: c, txt });
+        labels.push({ idx: c, txt: sample ? `${getExcelColLetter(c)}열 (${sample.slice(0, 14)})` : `${getExcelColLetter(c)}열` });
       }
-
       const buildOptions = (selectedIdx, includeNone = false) => {
         let opt = includeNone ? `<option value="-1" ${selectedIdx === -1 ? 'selected' : ''}>사용 안 함</option>` : '';
-        labels.forEach(l => {
-          opt += `<option value="${l.idx}" ${selectedIdx === l.idx ? 'selected' : ''}>${escapeHtml(l.txt)}</option>`;
-        });
+        labels.forEach(l => opt += `<option value="${l.idx}" ${selectedIdx === l.idx ? 'selected' : ''}>${escapeHtml(l.txt)}</option>`);
         return opt;
       };
-
       document.getElementById('import-col-word').innerHTML = buildOptions(0, false);
       document.getElementById('import-col-meaning').innerHTML = buildOptions(maxCols > 1 ? 1 : 0, false);
       document.getElementById('import-col-example').innerHTML = buildOptions(maxCols > 2 ? 2 : -1, true);
@@ -679,7 +654,6 @@
       const wordIdx = Number(document.getElementById('import-col-word').value);
       const meaningIdx = Number(document.getElementById('import-col-meaning').value);
       const exampleIdx = Number(document.getElementById('import-col-example').value);
-
       const startRow = hasHeader ? 1 : 0;
       const today = getTodayStr();
       let added = 0;
@@ -689,25 +663,16 @@
         const word = String(row[wordIdx] ?? '').trim();
         const meaning = String(row[meaningIdx] ?? '').trim();
         const example = exampleIdx >= 0 ? String(row[exampleIdx] ?? '').trim() : '';
-
         if (!word || !meaning) continue;
-
         appState.words.push({
           id: `w_${Date.now()}_${i}_${Math.random().toString(36).slice(2, 6)}`,
-          word,
-          meaning,
-          example,
-          group: groupName,
-          stage: 0,
-          seen: false,          // 처음 올린 단어는 안 본 상태 -> 복습 창에 바로 안 뜸!
-          mastered: false,
-          isWrong: false,
-          nextReviewDate: null, // 학습 시작 후부터 복습 주기 생성
-          createdAt: today
+          word, meaning, example, group: groupName,
+          quizzed: false, wrongCount: 0, hasBeenWrong: false, starred: false,
+          stage: 0, mastered: false, isWrong: false, nextReviewDate: null, createdAt: today
         });
         added++;
       }
-
+      ensureTodayBatch();
       saveState();
       closeImportModal();
       activeWordGroup = groupName;
@@ -720,27 +685,16 @@
       const word = document.getElementById('input-word').value.trim();
       const meaning = document.getElementById('input-meaning').value.trim();
       const example = document.getElementById('input-example').value.trim();
-      const group = document.getElementById('input-group').value.trim() || activeWordGroup || '기본';
-
-      if (!word || !meaning) {
-        showToast('영어 단어와 뜻을 입력해 주세요.', 'error');
-        return;
-      }
-
+      const group = document.getElementById('input-group').value.trim() || (activeWordGroup && activeWordGroup !== STARRED_GROUP_KEY ? activeWordGroup : '기본');
+      if (!word || !meaning) { showToast('영어 단어와 뜻을 입력해 주세요.', 'error'); return; }
       const today = getTodayStr();
       appState.words.unshift({
         id: `w_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
-        word,
-        meaning,
-        example,
-        group,
-        stage: 0,
-        seen: false,
-        mastered: false,
-        isWrong: false,
-        nextReviewDate: null,
-        createdAt: today
+        word, meaning, example, group,
+        quizzed: false, wrongCount: 0, hasBeenWrong: false, starred: false,
+        stage: 0, mastered: false, isWrong: false, nextReviewDate: null, createdAt: today
       });
+      ensureTodayBatch();
       saveState();
       showToast(`'${word}' 추가 완료!`, 'success');
       render();
@@ -748,6 +702,7 @@
 
     function deleteWord(id) {
       appState.words = appState.words.filter(w => w.id !== id);
+      appState.stats.todayBatchIds = (appState.stats.todayBatchIds || []).filter(bid => bid !== id);
       saveState();
       showToast('단어를 삭제했습니다.');
       render();
@@ -758,7 +713,9 @@
       if (!confirm(`'${groupName}' 그룹의 단어 ${count}개를 모두 삭제할까요?`)) return;
       appState.words = appState.words.filter(w => (w.group || '기본') !== groupName);
       if (activeWordGroup === groupName) activeWordGroup = null;
-      if (fcState.group === groupName) fcState.group = 'ALL';
+      if (fcState.group === groupName) fcState.group = 'TODAY';
+      appState.stats.todayBatchIds = [];
+      ensureTodayBatch();
       buildFlashcardDeck(true);
       saveState();
       showToast(`'${groupName}' 그룹(${count}개)을 삭제했습니다.`);
@@ -767,12 +724,7 @@
 
     function removeFromWrongNote(id) {
       const w = appState.words.find(item => item.id === id);
-      if (w) {
-        w.isWrong = false;
-        saveState();
-        showToast('오답노트에서 제외했습니다.');
-        render();
-      }
+      if (w) { w.isWrong = false; saveState(); showToast('오답노트에서 제외했습니다.'); render(); }
     }
 
     /*************************************************************************
@@ -785,7 +737,6 @@
       else if (currentTab === 'quiz') container.innerHTML = renderQuiz();
       else if (currentTab === 'review') container.innerHTML = renderReview();
       else if (currentTab === 'words') container.innerHTML = renderWords();
-
       if (window.lucide) window.lucide.createIcons();
       updateNavBadge();
     }
@@ -793,20 +744,21 @@
     /* ---------------- HOME VIEW ---------------- */
     function renderHome() {
       const total = appState.words.length;
-      const unseenCount = getUnseenWords().length;
+      const batch = ensureTodayBatch();
+      const batchQuizzed = batch.filter(w => w.quizzed).length;
+      const batchRemaining = batch.length - batchQuizzed;
       const dueCount = getDueWords().length;
       const wrongCount = getWrongWords().length;
-      const masteredCount = appState.words.filter(w => w.mastered).length;
+      const starredCount = getStarredWords().length;
       const goal = appState.stats.dailyGoal || 30;
-      const todayCount = appState.stats.todayCount || 0;
-      const pct = Math.min(100, Math.round((todayCount / goal) * 100));
+      const todayPct = batch.length > 0 ? Math.min(100, Math.round((batchQuizzed / batch.length) * 100)) : 0;
 
       return `
         <section class="bg-white rounded-3xl p-5 shadow-sm border border-slate-100 space-y-3">
           <div class="flex items-center justify-between">
             <div>
-              <p class="text-xs font-semibold text-slate-500">오늘의 학습 진행률</p>
-              <p class="text-2xl font-extrabold text-slate-900 mt-0.5">${todayCount} <span class="text-sm font-medium text-slate-400">/ ${goal}개</span></p>
+              <p class="text-xs font-semibold text-slate-500">오늘의 단어 퀴즈 완료율</p>
+              <p class="text-2xl font-extrabold text-slate-900 mt-0.5">${batchQuizzed} <span class="text-sm font-medium text-slate-400">/ ${batch.length || goal}개</span></p>
             </div>
             <div class="flex items-center gap-1.5 px-3 py-1.5 rounded-2xl bg-amber-50 border border-amber-200/70">
               <span class="text-sm">🔥</span>
@@ -814,136 +766,103 @@
             </div>
           </div>
           <div class="w-full h-3 bg-slate-100 rounded-full overflow-hidden">
-            <div class="h-full bg-brand-600 rounded-full transition-all duration-500" style="width:${pct}%"></div>
+            <div class="h-full bg-brand-600 rounded-full transition-all duration-500" style="width:${todayPct}%"></div>
           </div>
           <div class="flex items-center justify-between pt-1">
-            <span class="text-[11px] font-semibold text-slate-500">하루 학습 개수 설정 (세트 단위)</span>
+            <span class="text-[11px] font-semibold text-slate-500">하루 학습 개수 설정</span>
             <select onchange="updateDailyGoal(this.value)" class="px-2.5 py-1 rounded-xl bg-slate-100 text-xs font-bold text-slate-800 outline-none">
               ${[10, 20, 30, 50, 100].map(n => `<option value="${n}" ${goal === n ? 'selected' : ''}>${n}개씩</option>`).join('')}
             </select>
           </div>
+          ${total > 0 ? `
+            <div class="grid grid-cols-2 gap-2 pt-1">
+              <button onclick="switchTab('quiz', { scope: 'TODAY' })" class="py-2.5 rounded-2xl bg-brand-600 text-white text-xs font-bold active:scale-[0.98] transition">
+                ${batchRemaining > 0 ? `오늘 단어 퀴즈 (${batchRemaining}개 남음)` : '오늘 단어 다시 풀기'}
+              </button>
+              <button onclick="switchTab('flashcard', { group: 'TODAY' })" class="py-2.5 rounded-2xl bg-brand-50 text-brand-700 text-xs font-bold active:scale-[0.98] transition">
+                플래시카드 예습
+              </button>
+            </div>
+            ${batch.length > 0 && batchRemaining === 0 ? `
+              <button onclick="assignNextBatch()" class="w-full py-2.5 rounded-2xl border border-brand-200 text-brand-600 text-xs font-bold hover:bg-brand-50 transition">
+                다음 단어 세트(${goal}개) 받아오기
+              </button>
+            ` : ''}
+          ` : ''}
         </section>
 
-        <section class="rounded-3xl p-5 ${dueCount > 0 ? 'bg-gradient-to-br from-brand-600 to-indigo-700 text-white shadow-md' : 'bg-white border border-slate-100 text-slate-800 shadow-sm'}">
-          <div class="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full ${dueCount > 0 ? 'bg-white/20 text-white' : 'bg-emerald-50 text-emerald-700'} text-[11px] font-semibold mb-2">
+        <section class="rounded-3xl p-5 ${(dueCount > 0 || wrongCount > 0) ? 'bg-gradient-to-br from-brand-600 to-indigo-700 text-white shadow-md' : 'bg-white border border-slate-100 text-slate-800 shadow-sm'}">
+          <div class="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full ${(dueCount > 0 || wrongCount > 0) ? 'bg-white/20 text-white' : 'bg-emerald-50 text-emerald-700'} text-[11px] font-semibold mb-2">
             <i data-lucide="calendar-clock" class="w-3.5 h-3.5"></i>
-            망각곡선 복습
+            오답 & 망각곡선 복습
           </div>
           <h2 class="text-lg font-extrabold leading-snug">
-            ${dueCount > 0 ? `오늘 복습할 단어가 ${dueCount}개 있어요` : '오늘 복습할 단어가 없습니다'}
+            ${wrongCount > 0 ? `당일 오답·아리까리 ${wrongCount}개가 기다려요` : dueCount > 0 ? `오늘 복습할 단어가 ${dueCount}개 있어요` : '지금 복습할 단어가 없습니다 🎉'}
           </h2>
-          <p class="text-xs ${dueCount > 0 ? 'text-indigo-100' : 'text-slate-500'} mt-1">
-            ${dueCount > 0 ? '복습 퀴즈를 맞히면 다음 주기로 넘어가며 창에서 사라집니다.' : '아직 안 본 단어는 플래시카드에서 학습하면 복습 주기에 추가돼요.'}
+          <p class="text-xs ${(dueCount > 0 || wrongCount > 0) ? 'text-indigo-100' : 'text-slate-500'} mt-1">
+            맞혀도 '아리까리' 체크하면 복습으로 넘어가고, 복습에서 맞히면 완료됩니다.
           </p>
-          ${dueCount > 0 ? `
+          ${(dueCount > 0 || wrongCount > 0) ? `
             <div class="flex gap-2 mt-4">
-              <button onclick="switchTab('quiz', { scope: 'REVIEW' })" class="flex-1 py-2.5 rounded-2xl bg-white text-brand-700 text-xs font-bold active:scale-[0.98] transition">
-                복습 퀴즈 풀기
-              </button>
-              <button onclick="switchTab('flashcard', { customMode: 'review' })" class="flex-1 py-2.5 rounded-2xl bg-white/15 border border-white/25 text-white text-xs font-bold active:scale-[0.98] transition">
-                복습 카드로 보기
-              </button>
+              ${wrongCount > 0 ? `
+                <button onclick="switchTab('quiz', { scope: 'WRONG' })" class="flex-1 py-2.5 rounded-2xl bg-white text-rose-600 text-xs font-bold active:scale-[0.98] transition">
+                  오답 퀴즈 (${wrongCount})
+                </button>
+              ` : ''}
+              ${dueCount > 0 ? `
+                <button onclick="switchTab('quiz', { scope: 'REVIEW' })" class="flex-1 py-2.5 rounded-2xl ${wrongCount > 0 ? 'bg-white/15 border border-white/25 text-white' : 'bg-white text-brand-700'} text-xs font-bold active:scale-[0.98] transition">
+                  복습 퀴즈 (${dueCount})
+                </button>
+              ` : ''}
             </div>
           ` : ''}
         </section>
 
         <section class="grid grid-cols-3 gap-2.5">
           <button onclick="activeWordGroup=null; switchTab('words')" class="bg-white rounded-3xl p-4 shadow-sm border border-slate-100 text-left active:scale-[0.98] transition">
-            <p class="text-[11px] font-semibold text-slate-500">전체 (미학습)</p>
-            <p class="text-lg font-extrabold text-slate-900 mt-1">${total} <span class="text-xs font-semibold text-slate-400">(${unseenCount})</span></p>
+            <p class="text-[11px] font-semibold text-slate-500">전체 단어</p>
+            <p class="text-xl font-extrabold text-slate-900 mt-1">${total}</p>
           </button>
           <button onclick="reviewSubTab='wrong'; switchTab('review')" class="bg-white rounded-3xl p-4 shadow-sm border border-slate-100 text-left active:scale-[0.98] transition">
             <p class="text-[11px] font-semibold text-rose-500">오답노트</p>
-            <p class="text-lg font-extrabold text-rose-600 mt-1">${wrongCount}</p>
+            <p class="text-xl font-extrabold text-rose-600 mt-1">${wrongCount}</p>
           </button>
-          <div class="bg-white rounded-3xl p-4 shadow-sm border border-slate-100 text-left">
-            <p class="text-[11px] font-semibold text-emerald-600">마스터</p>
-            <p class="text-lg font-extrabold text-emerald-600 mt-1">${masteredCount}</p>
-          </div>
+          <button onclick="activeWordGroup=STARRED_GROUP_KEY; switchTab('words')" class="bg-white rounded-3xl p-4 shadow-sm border border-slate-100 text-left active:scale-[0.98] transition">
+            <p class="text-[11px] font-semibold text-amber-600">★ 별표 단어</p>
+            <p class="text-xl font-extrabold text-amber-600 mt-1">${starredCount}</p>
+          </button>
         </section>
 
-        <section class="bg-white rounded-3xl p-4 shadow-sm border border-slate-100 space-y-2.5">
-          <p class="text-xs font-bold text-slate-700 px-1">빠른 시작</p>
-          <div class="grid grid-cols-2 gap-2.5">
-            <button onclick="switchTab('flashcard', { customMode: null })" class="py-3 px-3 rounded-2xl bg-brand-50 text-brand-700 text-xs font-bold flex items-center justify-center gap-1.5 active:scale-[0.98] transition">
-              <i data-lucide="layers" class="w-4 h-4"></i>
-              오늘 단어 ${goal}개 학습
-            </button>
-            <button onclick="switchTab('quiz', { scope: 'ALL' })" class="py-3 px-3 rounded-2xl bg-slate-100 text-slate-800 text-xs font-bold flex items-center justify-center gap-1.5 active:scale-[0.98] transition">
-              <i data-lucide="check-circle-2" class="w-4 h-4"></i>
-              단어 퀴즈 풀기
-            </button>
-          </div>
-          ${total === 0 ? `
+        ${total === 0 ? `
+          <section class="bg-white rounded-3xl p-4 shadow-sm border border-slate-100">
             <button onclick="addSampleWords()" class="w-full py-3 rounded-2xl border-2 border-dashed border-brand-200 text-brand-600 text-xs font-bold flex items-center justify-center gap-1.5 hover:bg-brand-50/50 transition">
               <i data-lucide="sparkles" class="w-4 h-4"></i>
               샘플 영단어 10개 불러와서 바로 체험하기
             </button>
-          ` : ''}
-        </section>
+          </section>
+        ` : ''}
       `;
     }
 
-    /* ---------------- FLASHCARD VIEW (DAILY BATCH + SINGLE FLIP CARD) ---------------- */
+    /* ---------------- FLASHCARD VIEW (PREVIEW + STARRED GROUP) ---------------- */
     function buildFlashcardDeck(resetIndex = true) {
-      const dailyLimit = appState.stats.dailyGoal || 30;
       let pool = [];
+      if (fcState.customMode === 'review') pool = getDueWords();
+      else if (fcState.customMode === 'wrong') pool = getWrongWords();
+      else if (fcState.group === 'TODAY') pool = ensureTodayBatch();
+      else if (fcState.group === STARRED_GROUP_KEY) pool = getStarredWords();
+      else if (fcState.group === 'ALL') pool = [...appState.words];
+      else pool = appState.words.filter(w => (w.group || '기본') === fcState.group);
 
-      if (fcState.customMode === 'review') {
-        pool = getDueWords();
-      } else if (fcState.customMode === 'wrong') {
-        pool = getWrongWords();
-      } else {
-        // 일반 모드: 아직 한 번도 안 본 단어 우선으로 하루 설정 개수만큼 나눠서 제시!
-        const unseen = getUnseenWords(fcState.group);
-        if (unseen.length > 0) {
-          pool = unseen;
-        } else {
-          // 전부 한 번씩 봤다면 해당 그룹 전체에서 다시 학습
-          pool = fcState.group === 'ALL'
-            ? [...appState.words]
-            : appState.words.filter(w => (w.group || '기본') === fcState.group);
-        }
-        if (fcState.shuffle) {
-          pool = [...pool].sort(() => Math.random() - 0.5);
-        }
-        pool = pool.slice(0, dailyLimit);
-      }
-
-      if (fcState.customMode !== null && fcState.shuffle) {
-        pool = [...pool].sort(() => Math.random() - 0.5);
-      }
-
+      if (fcState.shuffle) pool = [...pool].sort(() => Math.random() - 0.5);
       fcState.deck = pool;
-      fcState.sessionDone = false;
-      if (resetIndex) {
-        fcState.index = 0;
-        fcState.flipped = false;
-      } else if (fcState.index >= fcState.deck.length) {
-        fcState.index = 0;
-      }
+      if (resetIndex) { fcState.index = 0; fcState.flipped = false; }
+      else if (fcState.index >= fcState.deck.length) { fcState.index = 0; }
     }
 
-    function changeFlashcardGroup(group) {
-      fcState.customMode = null;
-      fcState.group = group;
-      buildFlashcardDeck(true);
-      render();
-    }
-
-    function toggleFlashcardShuffle() {
-      fcState.shuffle = !fcState.shuffle;
-      buildFlashcardDeck(true);
-      showToast(fcState.shuffle ? '셔플 켜짐' : '순서대로 보기');
-      render();
-    }
-
-    function toggleFlashcardCloze() {
-      fcState.cloze = !fcState.cloze;
-      fcState.flipped = false;
-      showToast(fcState.cloze ? '예문 빈칸 모드 켜짐' : '일반 단어 모드');
-      render();
-    }
+    function changeFlashcardGroup(group) { fcState.customMode = null; fcState.group = group; buildFlashcardDeck(true); render(); }
+    function toggleFlashcardShuffle() { fcState.shuffle = !fcState.shuffle; buildFlashcardDeck(true); showToast(fcState.shuffle ? '셔플 켜짐' : '순서대로 보기'); render(); }
+    function toggleFlashcardCloze() { fcState.cloze = !fcState.cloze; fcState.flipped = false; showToast(fcState.cloze ? '예문 빈칸 모드 켜짐' : '일반 단어 모드'); render(); }
 
     function flipCard() {
       fcState.flipped = !fcState.flipped;
@@ -960,53 +879,6 @@
       render();
     }
 
-    function classifyCard(status) {
-      const current = fcState.deck[fcState.index];
-      if (!current) return;
-      const target = appState.words.find(w => w.id === current.id);
-      const today = getTodayStr();
-
-      if (target) {
-        target.seen = true; // 이제 한 번 학습했으므로 복습 주기 관리 대상에 포함!
-        if (status === 'unknown') {
-          target.isWrong = true;
-          target.mastered = false;
-          target.stage = 0;
-          target.nextReviewDate = addDays(today, 1);
-          showToast('모름 · 오답노트 추가 (내일 복습)');
-        } else if (status === 'unsure') {
-          target.mastered = false;
-          target.nextReviewDate = addDays(today, 2);
-          showToast('헷갈림 · 2일 뒤 복습');
-        } else if (status === 'known') {
-          target.isWrong = false;
-          if (target.stage >= REVIEW_INTERVALS.length) {
-            target.mastered = true;
-            target.nextReviewDate = null;
-            showToast('마스터 완료! 🎉', 'success');
-          } else {
-            const days = REVIEW_INTERVALS[target.stage];
-            target.stage += 1;
-            target.nextReviewDate = addDays(today, days);
-            showToast(`아는 단어 · ${days}일 뒤 복습`, 'success');
-          }
-        }
-        recordStudyActivity(1);
-      }
-
-      if (fcState.index + 1 >= fcState.deck.length) {
-        fcState.sessionDone = true;
-        render();
-        return;
-      }
-
-      fcState.index += 1;
-      fcState.flipped = false;
-      const nextCard = fcState.deck[fcState.index];
-      if (nextCard) speakWord(nextCard.word);
-      render();
-    }
-
     function maskWordInExample(example, word) {
       if (!example || !word) return example;
       const escaped = word.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
@@ -1016,18 +888,22 @@
 
     function renderFlashcard() {
       const groups = getGroups();
+      const starredCount = getStarredWords().length;
+      const batch = ensureTodayBatch();
       const current = fcState.deck[fcState.index];
-      const modeBadge = fcState.customMode === 'review' ? '망각곡선 복습 중' :
-                        fcState.customMode === 'wrong' ? '오답노트 학습 중' : null;
+      const liveWord = current ? (appState.words.find(w => w.id === current.id) || current) : null;
+      const modeBadge = fcState.customMode === 'review' ? '망각곡선 복습 카드' : fcState.customMode === 'wrong' ? '오답노트 카드' : null;
 
       return `
         <section class="flex items-center justify-between gap-2">
           <div class="flex items-center gap-2 overflow-x-auto no-scrollbar">
             ${modeBadge ? `
               <span class="px-3 py-1.5 rounded-xl bg-brand-600 text-white text-xs font-bold whitespace-nowrap">${modeBadge}</span>
-              <button onclick="fcState.customMode=null; buildFlashcardDeck(true); render()" class="px-2.5 py-1.5 rounded-xl bg-white border border-slate-200 text-xs font-semibold text-slate-600 whitespace-nowrap">전체로</button>
+              <button onclick="fcState.customMode=null; fcState.group='TODAY'; buildFlashcardDeck(true); render()" class="px-2.5 py-1.5 rounded-xl bg-white border border-slate-200 text-xs font-semibold text-slate-600 whitespace-nowrap">오늘 단어로</button>
             ` : `
               <select onchange="changeFlashcardGroup(this.value)" class="px-3 py-1.5 rounded-xl bg-white border border-slate-200 text-xs font-semibold text-slate-700 outline-none">
+                <option value="TODAY" ${fcState.group === 'TODAY' ? 'selected' : ''}>오늘의 단어 (${batch.length})</option>
+                <option value="${STARRED_GROUP_KEY}" ${fcState.group === STARRED_GROUP_KEY ? 'selected' : ''}>★ 별표 단어 (${starredCount})</option>
                 <option value="ALL" ${fcState.group === 'ALL' ? 'selected' : ''}>전체 단어 (${appState.words.length})</option>
                 ${groups.map(g => `<option value="${escapeHtml(g)}" ${fcState.group === g ? 'selected' : ''}>${escapeHtml(g)} (${getGroupCount(g)})</option>`).join('')}
               </select>
@@ -1050,59 +926,53 @@
           </div>
         </section>
 
-        ${fcState.sessionDone ? `
-          <div class="bg-white rounded-3xl p-8 text-center border border-slate-100 shadow-sm space-y-4">
-            <div class="text-4xl">🎉</div>
-            <h2 class="text-lg font-extrabold text-slate-900">이번 세트 학습 완료!</h2>
-            <p class="text-xs text-slate-500">학습한 단어들은 복습 주기에 자동 등록되었어요.</p>
-            <div class="flex gap-2">
-              <button onclick="buildFlashcardDeck(true); render();" class="flex-1 py-3 rounded-2xl bg-brand-600 text-white text-xs font-bold">다음 세트 더 보기</button>
-              <button onclick="switchTab('quiz', { scope: 'ALL' })" class="flex-1 py-3 rounded-2xl bg-slate-100 text-slate-700 text-xs font-bold">퀴즈 풀기</button>
-            </div>
-          </div>
-        ` : !current ? `
+        ${!liveWord ? `
           <div class="bg-white rounded-3xl p-10 text-center border border-slate-100 shadow-sm space-y-3">
             <div class="w-12 h-12 mx-auto rounded-2xl bg-slate-100 text-slate-400 flex items-center justify-center">
               <i data-lucide="inbox" class="w-6 h-6"></i>
             </div>
             <p class="text-sm font-bold text-slate-700">표시할 단어가 없습니다</p>
-            <p class="text-xs text-slate-500">단어장에서 엑셀·CSV를 올리거나 샘플 단어를 추가해 보세요.</p>
-            <button onclick="addSampleWords(); buildFlashcardDeck(true); render();" class="px-4 py-2.5 rounded-2xl bg-brand-600 text-white text-xs font-bold">샘플 단어 추가</button>
+            <p class="text-xs text-slate-500">${fcState.group === STARRED_GROUP_KEY ? '카드의 별(★) 버튼을 눌러 헷갈리는 단어를 모아보세요.' : '단어장에서 엑셀·CSV를 올리거나 샘플 단어를 추가해 보세요.'}</p>
           </div>
         ` : `
           <div class="flex items-center justify-between px-1">
             <span class="text-xs font-bold text-slate-500">${fcState.index + 1} / ${fcState.deck.length}</span>
-            <span class="text-[11px] font-semibold px-2.5 py-0.5 rounded-full bg-slate-200/70 text-slate-600">${escapeHtml(current.group || '기본')}</span>
+            <span class="text-[11px] font-semibold px-2.5 py-0.5 rounded-full bg-slate-200/70 text-slate-600">${escapeHtml(liveWord.group || '기본')}</span>
           </div>
 
-          <!-- 단일 네모 카드 (앞면: 단어 / 뒷면: 뜻 + 예문) -->
           <div class="perspective h-[360px] w-full cursor-pointer select-none" onclick="flipCard()">
             <div id="flashcard-inner" class="flip-inner ${fcState.flipped ? 'is-flipped' : ''}">
               <!-- 앞면 -->
               <div class="flip-face bg-white rounded-[32px] p-8 shadow-md border border-slate-200/70 flex flex-col items-center justify-center text-center">
-                <button onclick="event.stopPropagation(); speakWord('${escapeHtml(current.word)}', true)" class="absolute top-5 right-5 w-11 h-11 rounded-full bg-brand-50 text-brand-600 flex items-center justify-center active:scale-95 transition">
+                <button onclick="event.stopPropagation(); toggleStar('${liveWord.id}')" class="absolute top-5 left-5 w-11 h-11 rounded-full ${liveWord.starred ? 'bg-amber-50 text-amber-500' : 'bg-slate-100 text-slate-400'} flex items-center justify-center active:scale-95 transition" title="별표 그룹에 추가/해제">
+                  <i data-lucide="star" class="w-5 h-5" style="${liveWord.starred ? 'fill:#F59E0B;' : ''}"></i>
+                </button>
+                <button onclick="event.stopPropagation(); speakWord('${escapeHtml(liveWord.word)}', true)" class="absolute top-5 right-5 w-11 h-11 rounded-full bg-brand-50 text-brand-600 flex items-center justify-center active:scale-95 transition">
                   <i data-lucide="volume-2" class="w-5 h-5"></i>
                 </button>
-                ${fcState.cloze && current.example ? `
+                ${fcState.cloze && liveWord.example ? `
                   <span class="text-[11px] font-bold text-brand-600 mb-4">빈칸에 들어갈 단어는?</span>
-                  <p class="text-xl font-bold text-slate-900 leading-relaxed px-2">${escapeHtml(maskWordInExample(current.example, current.word))}</p>
+                  <p class="text-xl font-bold text-slate-900 leading-relaxed px-2">${escapeHtml(maskWordInExample(liveWord.example, liveWord.word))}</p>
                 ` : `
-                  <p class="text-4xl sm:text-5xl font-extrabold tracking-tight text-slate-900 break-words px-2">${escapeHtml(current.word)}</p>
+                  <p class="text-4xl sm:text-5xl font-extrabold tracking-tight text-slate-900 break-words px-2">${escapeHtml(liveWord.word)}</p>
                 `}
                 <p class="absolute bottom-6 text-xs font-medium text-slate-400">카드를 탭하면 뒷면(뜻·예문)이 나옵니다</p>
               </div>
 
               <!-- 뒷면 -->
               <div class="flip-face flip-back bg-indigo-50 rounded-[32px] p-8 shadow-md border border-indigo-200/70 flex flex-col items-center justify-center text-center">
-                <button onclick="event.stopPropagation(); speakWord('${escapeHtml(current.word)}', true)" class="absolute top-5 right-5 w-11 h-11 rounded-full bg-white text-brand-600 flex items-center justify-center shadow-sm active:scale-95 transition">
+                <button onclick="event.stopPropagation(); toggleStar('${liveWord.id}')" class="absolute top-5 left-5 w-11 h-11 rounded-full ${liveWord.starred ? 'bg-amber-100 text-amber-500' : 'bg-white text-slate-400'} flex items-center justify-center shadow-sm active:scale-95 transition" title="별표 그룹에 추가/해제">
+                  <i data-lucide="star" class="w-5 h-5" style="${liveWord.starred ? 'fill:#F59E0B;' : ''}"></i>
+                </button>
+                <button onclick="event.stopPropagation(); speakWord('${escapeHtml(liveWord.word)}', true)" class="absolute top-5 right-5 w-11 h-11 rounded-full bg-white text-brand-600 flex items-center justify-center shadow-sm active:scale-95 transition">
                   <i data-lucide="volume-2" class="w-5 h-5"></i>
                 </button>
-                <p class="text-sm font-bold text-brand-600 mb-2">${escapeHtml(current.word)}</p>
-                <p class="text-3xl font-extrabold text-slate-900 break-words mb-5">${escapeHtml(current.meaning)}</p>
-                ${current.example ? `
+                <p class="text-sm font-bold text-brand-600 mb-2">${escapeHtml(liveWord.word)}</p>
+                <p class="text-3xl font-extrabold text-slate-900 break-words mb-5">${escapeHtml(liveWord.meaning)}</p>
+                ${liveWord.example ? `
                   <div class="w-full max-w-[360px] pt-4 border-t border-indigo-200/80 text-center">
                     <p class="text-[10px] font-bold text-indigo-500 uppercase tracking-wider mb-1.5">Example</p>
-                    <p class="text-sm font-medium text-slate-700 leading-relaxed">${escapeHtml(current.example)}</p>
+                    <p class="text-sm font-medium text-slate-700 leading-relaxed">${escapeHtml(liveWord.example)}</p>
                   </div>
                 ` : ''}
                 <p class="absolute bottom-6 text-xs font-medium text-indigo-400">탭하여 앞면 보기</p>
@@ -1111,21 +981,6 @@
           </div>
 
           <section class="space-y-2.5 pt-1">
-            <div class="grid grid-cols-3 gap-2">
-              <button onclick="classifyCard('unknown')" class="py-3 rounded-2xl bg-rose-50 border border-rose-200/80 text-rose-600 text-xs font-bold active:scale-[0.97] transition flex flex-col items-center gap-0.5">
-                <span>모름</span>
-                <span class="text-[10px] font-medium opacity-80">내일 복습</span>
-              </button>
-              <button onclick="classifyCard('unsure')" class="py-3 rounded-2xl bg-amber-50 border border-amber-200/80 text-amber-700 text-xs font-bold active:scale-[0.97] transition flex flex-col items-center gap-0.5">
-                <span>헷갈림</span>
-                <span class="text-[10px] font-medium opacity-80">2일 뒤</span>
-              </button>
-              <button onclick="classifyCard('known')" class="py-3 rounded-2xl bg-emerald-50 border border-emerald-200/80 text-emerald-700 text-xs font-bold active:scale-[0.97] transition flex flex-col items-center gap-0.5">
-                <span>아는 단어</span>
-                <span class="text-[10px] font-medium opacity-80">주기 연장</span>
-              </button>
-            </div>
-
             <div class="grid grid-cols-3 gap-2">
               <button onclick="navigateCard(-1)" class="py-3.5 rounded-2xl bg-white border border-slate-200 text-slate-700 text-xs font-bold shadow-sm active:scale-[0.97] transition flex items-center justify-center gap-1">
                 <i data-lucide="chevron-left" class="w-4 h-4"></i> 이전
@@ -1137,24 +992,39 @@
                 다음 <i data-lucide="chevron-right" class="w-4 h-4"></i>
               </button>
             </div>
+            <button onclick="switchTab('quiz', { scope: '${fcState.group === STARRED_GROUP_KEY ? STARRED_GROUP_KEY : 'TODAY'}' })" class="w-full py-3 rounded-2xl bg-slate-900 text-white text-xs font-bold active:scale-[0.98] transition">
+              이 단어들로 퀴즈 풀고 학습 완료하기
+            </button>
           </section>
         `}
       `;
     }
 
-    /* ---------------- QUIZ VIEW ---------------- */
-    function startQuiz(customPool = null) {
+    /* ---------------- QUIZ VIEW (UNSURE CHECKBOX + REVIEW GRADUATION) ---------------- */
+    function startQuiz(customPool = null, forcedMode = null) {
       let pool = [];
+      let mode = forcedMode || 'normal';
+
       if (customPool) {
         pool = [...customPool];
-      } else if (quizState.scope === 'ALL') {
-        pool = [...appState.words];
+      } else if (quizState.scope === 'TODAY') {
+        pool = ensureTodayBatch();
+        mode = 'normal';
       } else if (quizState.scope === 'WRONG') {
         pool = getWrongWords();
+        mode = 'wrong';
       } else if (quizState.scope === 'REVIEW') {
         pool = getDueWords();
+        mode = 'review';
+      } else if (quizState.scope === STARRED_GROUP_KEY) {
+        pool = getStarredWords();
+        mode = 'normal';
+      } else if (quizState.scope === 'ALL') {
+        pool = [...appState.words];
+        mode = 'normal';
       } else {
         pool = appState.words.filter(w => (w.group || '기본') === quizState.scope);
+        mode = 'normal';
       }
 
       if (pool.length === 0) {
@@ -1172,16 +1042,16 @@
           .sort(() => Math.random() - 0.5)
           .slice(0, 3)
           .map(w => w.meaning);
-
-        const options = [target.meaning, ...distractors].sort(() => Math.random() - 0.5);
-        return { wordObj: target, options };
+        return { wordObj: target, options: [target.meaning, ...distractors].sort(() => Math.random() - 0.5) };
       });
 
       quizState.phase = 'running';
+      quizState.sessionMode = mode;
       quizState.questions = questions;
       quizState.index = 0;
       quizState.selected = null;
       quizState.answered = false;
+      quizState.unsureChecked = false;
       quizState.correctCount = 0;
       quizState.wrongWords = [];
 
@@ -1189,44 +1059,71 @@
       render();
     }
 
-    function answerQuiz(option) {
+    function selectQuizOption(option) {
       if (quizState.answered) return;
       const q = quizState.questions[quizState.index];
       if (!q) return;
 
       quizState.answered = true;
       quizState.selected = option;
-
       const isCorrect = option === q.wordObj.meaning;
-      const target = appState.words.find(w => w.id === q.wordObj.id);
-      const today = getTodayStr();
-
-      if (target) {
-        target.seen = true; // 퀴즈로 푼 단어도 학습 완료 처리
-        if (isCorrect) {
-          quizState.correctCount++;
-          target.isWrong = false;
-          if (target.stage >= REVIEW_INTERVALS.length) {
-            target.mastered = true;
-            target.nextReviewDate = null; // 마스터 시 복습 창에서 완전히 제거
-          } else {
-            const days = REVIEW_INTERVALS[target.stage];
-            target.stage += 1;
-            target.nextReviewDate = addDays(today, days); // 미래 날짜로 이동 -> 오늘 복습 창에서 즉시 사라짐!
-          }
-        } else {
-          quizState.wrongWords.push(q.wordObj);
-          target.isWrong = true;
-          target.mastered = false;
-          target.stage = 0;
-          target.nextReviewDate = addDays(today, 1); // 내일 복습으로 이동 -> 오늘 창에서는 사라지고 오답노트에만 남음
-        }
-      }
-      recordStudyActivity(1);
+      if (isCorrect) quizState.correctCount++;
       render();
     }
 
-    function nextQuizQuestion() {
+    function toggleUnsureCheckbox() {
+      quizState.unsureChecked = !quizState.unsureChecked;
+    }
+
+    // 다음 문제로 넘어갈 때 최종 정답/오답/아리까리 체크 상태를 반영
+    function commitCurrentQuizAnswerAndNext() {
+      const q = quizState.questions[quizState.index];
+      if (q) {
+        const target = appState.words.find(w => w.id === q.wordObj.id);
+        const today = getTodayStr();
+        const isCorrect = quizState.selected === q.wordObj.meaning;
+        const treatAsWrong = !isCorrect || quizState.unsureChecked;
+
+        if (target) {
+          target.quizzed = true;
+          if (quizState.unsureChecked) target.starred = true; // 아리까리 체크 시 별표도 자동 켜기
+
+          if (treatAsWrong) {
+            // 틀렸거나 맞혔어도 '아리까리' 체크 -> 오답노트로 보내고 복습 주기 예약
+            target.isWrong = true;
+            target.hasBeenWrong = true;
+            target.wrongCount = (target.wrongCount || 0) + 1;
+            target.mastered = false;
+            const days = WRONG_REVIEW_INTERVALS[Math.min(target.stage, WRONG_REVIEW_INTERVALS.length - 1)];
+            target.stage = Math.min(target.stage + 1, WRONG_REVIEW_INTERVALS.length - 1);
+            target.nextReviewDate = addDays(today, days);
+            quizState.wrongWords.push(target);
+          } else {
+            // 확실히 맞힌 경우
+            target.isWrong = false;
+            if (quizState.sessionMode === 'review') {
+              // 복습에서 확실히 맞히면 더 이상 복습 안 해도 됨(졸업)
+              target.mastered = true;
+              target.nextReviewDate = null;
+            } else if (quizState.sessionMode === 'wrong') {
+              // 오답노트에서 맞히면 오답노트에서는 빠지고, 망각곡선 복습 대기 유지(없으면 내일 1회)
+              if (!target.nextReviewDate || target.nextReviewDate <= today) {
+                target.nextReviewDate = addDays(today, 1);
+              }
+            } else {
+              // 첫 학습(오늘의 단어 등)에서 확실히 맞힘 -> 다음 날(D+1) 전체 복습 대상으로 예약
+              if (!target.nextReviewDate) {
+                target.nextReviewDate = addDays(today, 1);
+              } else {
+                target.mastered = true;
+                target.nextReviewDate = null;
+              }
+            }
+          }
+        }
+        recordQuizActivity(1);
+      }
+
       if (quizState.index + 1 >= quizState.questions.length) {
         quizState.phase = 'summary';
         render();
@@ -1235,30 +1132,35 @@
       quizState.index++;
       quizState.answered = false;
       quizState.selected = null;
-      const q = quizState.questions[quizState.index];
-      if (q) speakWord(q.wordObj.word);
+      quizState.unsureChecked = false;
+      const nextQ = quizState.questions[quizState.index];
+      if (nextQ) speakWord(nextQ.wordObj.word);
       render();
     }
 
     function renderQuiz() {
       if (quizState.phase === 'setup') {
         const groups = getGroups();
+        const batch = ensureTodayBatch();
         const dueCount = getDueWords().length;
         const wrongCount = getWrongWords().length;
+        const starredCount = getStarredWords().length;
 
         return `
           <section class="bg-white rounded-3xl p-5 shadow-sm border border-slate-100 space-y-5">
             <div>
               <h2 class="text-lg font-extrabold text-slate-900">퀴즈 설정</h2>
-              <p class="text-xs text-slate-500 mt-0.5">범위와 문항 수를 자유롭게 지정해서 풀어보세요.</p>
+              <p class="text-xs text-slate-500 mt-0.5">퀴즈를 풀어야 오늘 학습 완료로 인정돼요.</p>
             </div>
 
             <div class="space-y-2">
               <label class="text-xs font-bold text-slate-700">출제 범위</label>
               <select onchange="quizState.scope=this.value" class="w-full px-3.5 py-3 rounded-2xl bg-slate-50 border border-slate-200 text-sm font-semibold text-slate-800 outline-none">
-                <option value="ALL" ${quizState.scope === 'ALL' ? 'selected' : ''}>전체 단어 (${appState.words.length})</option>
-                <option value="REVIEW" ${quizState.scope === 'REVIEW' ? 'selected' : ''}>오늘 복습 대상 (${dueCount})</option>
+                <option value="TODAY" ${quizState.scope === 'TODAY' ? 'selected' : ''}>오늘의 단어 (${batch.length})</option>
                 <option value="WRONG" ${quizState.scope === 'WRONG' ? 'selected' : ''}>오답노트 (${wrongCount})</option>
+                <option value="REVIEW" ${quizState.scope === 'REVIEW' ? 'selected' : ''}>망각곡선 복습 (${dueCount})</option>
+                <option value="${STARRED_GROUP_KEY}" ${quizState.scope === STARRED_GROUP_KEY ? 'selected' : ''}>★ 별표 단어 (${starredCount})</option>
+                <option value="ALL" ${quizState.scope === 'ALL' ? 'selected' : ''}>전체 단어 (${appState.words.length})</option>
                 ${groups.map(g => `<option value="${escapeHtml(g)}" ${quizState.scope === g ? 'selected' : ''}>${escapeHtml(g)} (${getGroupCount(g)})</option>`).join('')}
               </select>
             </div>
@@ -1266,7 +1168,7 @@
             <div class="space-y-2">
               <label class="text-xs font-bold text-slate-700">문항 수</label>
               <div class="grid grid-cols-4 gap-2">
-                ${[5, 10, 20, 'ALL'].map(n => `
+                ${['ALL', 10, 20, 30].map(n => `
                   <button onclick="quizState.count='${n}'; render()" class="py-2.5 rounded-2xl text-xs font-bold border transition ${String(quizState.count) === String(n) ? 'bg-brand-600 text-white border-brand-600' : 'bg-white text-slate-600 border-slate-200'}">
                     ${n === 'ALL' ? '전체' : `${n}문제`}
                   </button>
@@ -1286,6 +1188,7 @@
         const q = quizState.questions[quizState.index];
         const total = quizState.questions.length;
         const pct = Math.round(((quizState.index + (quizState.answered ? 1 : 0)) / total) * 100);
+        const isCorrect = quizState.answered && quizState.selected === q.wordObj.meaning;
 
         return `
           <div class="flex items-center justify-between px-1">
@@ -1313,15 +1216,21 @@
                 else cls = 'bg-slate-50 border-slate-100 text-slate-400';
               }
               return `
-                <button onclick="answerQuiz('${escapeHtml(opt).replace(/&#39;/g, "\\'")}')" ${quizState.answered ? 'disabled' : ''} class="w-full p-4 rounded-2xl border-2 text-left text-sm font-bold shadow-sm transition active:scale-[0.99] ${cls}">
+                <button onclick="selectQuizOption('${escapeHtml(opt).replace(/&#39;/g, "\\'")}')" ${quizState.answered ? 'disabled' : ''} class="w-full p-4 rounded-2xl border-2 text-left text-sm font-bold shadow-sm transition active:scale-[0.99] ${cls}">
                   ${escapeHtml(opt)}
                 </button>
               `;
             }).join('')}
           </section>
 
+          <!-- 맞췄더라도 아리까리한 경우 체크박스 -->
+          <label class="flex items-center gap-2.5 px-4 py-3 rounded-2xl bg-amber-50/80 border border-amber-200/80 cursor-pointer select-none">
+            <input type="checkbox" ${quizState.unsureChecked ? 'checked' : ''} onchange="toggleUnsureCheckbox()" class="w-4 h-4 accent-amber-500 rounded" />
+            <span class="text-xs font-bold text-amber-800">★ 아리까리해요 (맞혀도 틀린 걸로 간주하고 복습하기)</span>
+          </label>
+
           ${quizState.answered ? `
-            <button onclick="nextQuizQuestion()" class="w-full py-3.5 rounded-2xl bg-brand-600 text-white text-sm font-bold shadow-sm active:scale-[0.98] transition">
+            <button onclick="commitCurrentQuizAnswerAndNext()" class="w-full py-3.5 rounded-2xl ${isCorrect && !quizState.unsureChecked ? 'bg-brand-600' : 'bg-rose-600'} text-white text-sm font-bold shadow-sm active:scale-[0.98] transition">
               ${quizState.index + 1 >= total ? '결과 보기' : '다음 문제'}
             </button>
           ` : ''}
@@ -1337,18 +1246,18 @@
           </div>
           <h2 class="text-xl font-extrabold text-slate-900">퀴즈 완료!</h2>
           <p class="text-3xl font-extrabold text-brand-600">${quizState.correctCount} / ${total} <span class="text-sm font-bold text-slate-400">(${scorePct}%)</span></p>
-          <p class="text-xs text-slate-500">맞힌 단어는 다음 복습 주기로 이동해 오늘 복습 창에서 사라졌어요.</p>
+          <p class="text-xs text-slate-500">틀리거나 '아리까리' 체크한 ${quizState.wrongWords.length}개는 오답노트로 보냈어요.</p>
           <div class="flex gap-2 pt-2">
             ${quizState.wrongWords.length > 0 ? `
-              <button onclick="startQuiz(quizState.wrongWords)" class="flex-1 py-3 rounded-2xl bg-rose-600 text-white text-xs font-bold">틀린 문제만 다시 풀기</button>
+              <button onclick="startQuiz(quizState.wrongWords, 'wrong')" class="flex-1 py-3 rounded-2xl bg-rose-600 text-white text-xs font-bold">오답 바로 다시 풀기</button>
             ` : ''}
-            <button onclick="switchTab('review')" class="flex-1 py-3 rounded-2xl bg-slate-100 text-slate-700 text-xs font-bold">복습/오답 창 확인</button>
+            <button onclick="switchTab('review')" class="flex-1 py-3 rounded-2xl bg-slate-100 text-slate-700 text-xs font-bold">복습/오답 창</button>
           </div>
         </section>
 
         ${quizState.wrongWords.length > 0 ? `
           <section class="bg-white rounded-3xl p-4 shadow-sm border border-slate-100 space-y-2.5">
-            <p class="text-xs font-bold text-rose-600 px-1">틀린 단어 (${quizState.wrongWords.length})</p>
+            <p class="text-xs font-bold text-rose-600 px-1">다시 볼 단어 (${quizState.wrongWords.length})</p>
             ${quizState.wrongWords.map(w => `
               <div class="flex items-center justify-between p-3 rounded-2xl bg-rose-50/50 border border-rose-100">
                 <div>
@@ -1366,12 +1275,6 @@
     }
 
     /* ---------------- REVIEW & WRONG NOTE VIEW ---------------- */
-    function stageLabel(stage, mastered) {
-      if (mastered) return '마스터';
-      const labels = ['1일 복습', '2일 복습', '7일 복습', '1달 복습'];
-      return labels[Math.min(stage, labels.length - 1)];
-    }
-
     function renderReview() {
       const due = getDueWords();
       const wrong = getWrongWords();
@@ -1379,17 +1282,17 @@
 
       return `
         <section class="grid grid-cols-2 gap-2 bg-white p-1.5 rounded-2xl shadow-sm border border-slate-100">
+          <button onclick="reviewSubTab='wrong'; render()" class="py-2.5 rounded-xl text-xs font-bold transition ${reviewSubTab === 'wrong' ? 'bg-rose-600 text-white' : 'text-slate-500'}">
+            오답·아리까리 (${wrong.length})
+          </button>
           <button onclick="reviewSubTab='due'; render()" class="py-2.5 rounded-xl text-xs font-bold transition ${reviewSubTab === 'due' ? 'bg-brand-600 text-white' : 'text-slate-500'}">
             망각곡선 복습 (${due.length})
-          </button>
-          <button onclick="reviewSubTab='wrong'; render()" class="py-2.5 rounded-xl text-xs font-bold transition ${reviewSubTab === 'wrong' ? 'bg-rose-600 text-white' : 'text-slate-500'}">
-            오답노트 (${wrong.length})
           </button>
         </section>
 
         ${list.length > 0 ? `
           <div class="grid grid-cols-2 gap-2">
-            <button onclick="switchTab('quiz', { scope: '${reviewSubTab === 'due' ? 'REVIEW' : 'WRONG'}' })" class="py-2.5 rounded-2xl bg-brand-600 text-white text-xs font-bold shadow-sm">
+            <button onclick="switchTab('quiz', { scope: '${reviewSubTab === 'due' ? 'REVIEW' : 'WRONG'}' })" class="py-2.5 rounded-2xl ${reviewSubTab === 'due' ? 'bg-brand-600' : 'bg-rose-600'} text-white text-xs font-bold shadow-sm">
               이 단어만 퀴즈 풀기
             </button>
             <button onclick="switchTab('flashcard', { customMode: '${reviewSubTab === 'due' ? 'review' : 'wrong'}' })" class="py-2.5 rounded-2xl bg-white border border-slate-200 text-slate-800 text-xs font-bold shadow-sm">
@@ -1402,17 +1305,17 @@
                 <div class="min-w-0">
                   <div class="flex items-center gap-2">
                     <p class="text-sm font-extrabold text-slate-900 truncate">${escapeHtml(w.word)}</p>
-                    <span class="text-[10px] font-bold px-2 py-0.5 rounded-full bg-indigo-50 text-brand-700">${stageLabel(w.stage, w.mastered)}</span>
+                    ${w.starred ? `<span class="text-[10px] font-bold text-amber-500">★</span>` : ''}
                   </div>
                   <p class="text-xs text-slate-600 mt-0.5">${escapeHtml(w.meaning)}</p>
-                  <p class="text-[10px] text-slate-400 mt-1">다음 복습: ${escapeHtml(w.nextReviewDate || '-')}</p>
+                  <p class="text-[10px] text-slate-400 mt-1">다음 복습 예정: ${escapeHtml(w.nextReviewDate || '-')}</p>
                 </div>
                 <div class="flex items-center gap-1.5 shrink-0">
                   <button onclick="speakWord('${escapeHtml(w.word)}', true)" class="p-2 rounded-xl bg-slate-100 text-slate-600">
                     <i data-lucide="volume-2" class="w-4 h-4"></i>
                   </button>
                   ${reviewSubTab === 'wrong' ? `
-                    <button onclick="removeFromWrongNote('${w.id}')" class="p-2 rounded-xl bg-emerald-50 text-emerald-600" title="외웠음">
+                    <button onclick="removeFromWrongNote('${w.id}')" class="p-2 rounded-xl bg-emerald-50 text-emerald-600" title="제외">
                       <i data-lucide="check" class="w-4 h-4"></i>
                     </button>
                   ` : ''}
@@ -1423,7 +1326,7 @@
         ` : `
           <div class="bg-white rounded-3xl p-10 text-center border border-slate-100 shadow-sm">
             <p class="text-sm font-bold text-slate-700">${reviewSubTab === 'due' ? '오늘 복습할 단어가 없습니다 🎉' : '오답노트가 비어있어요!'}</p>
-            <p class="text-xs text-slate-500 mt-1">${reviewSubTab === 'due' ? '한 번 이상 학습한 단어만 복습 주기에 따라 이곳에 표시됩니다.' : '퀴즈나 플래시카드에서 틀린 단어가 여기에 모입니다.'}</p>
+            <p class="text-xs text-slate-500 mt-1">${reviewSubTab === 'due' ? '복습 퀴즈에서 맞힌 단어는 더 이상 뜨지 않습니다.' : '퀴즈에서 틀리거나 아리까리 체크한 단어가 이곳에 모입니다.'}</p>
           </div>
         `}
       `;
@@ -1432,9 +1335,13 @@
     /* ---------------- WORDS MANAGEMENT VIEW ---------------- */
     function renderWords() {
       const groups = getGroups();
+      const starredCount = getStarredWords().length;
 
       if (activeWordGroup !== null) {
-        const groupWords = appState.words.filter(w => (w.group || '기본') === activeWordGroup);
+        const isStarredView = activeWordGroup === STARRED_GROUP_KEY;
+        const groupWords = isStarredView
+          ? getStarredWords()
+          : appState.words.filter(w => (w.group || '기본') === activeWordGroup);
         const filtered = groupWords.filter(w => {
           const q = wordsSearch.trim().toLowerCase();
           return !q || w.word.toLowerCase().includes(q) || w.meaning.toLowerCase().includes(q);
@@ -1447,19 +1354,21 @@
                 <i data-lucide="arrow-left" class="w-4 h-4"></i>
               </button>
               <div class="min-w-0">
-                <h2 class="text-sm font-extrabold text-slate-900 truncate">${escapeHtml(activeWordGroup)}</h2>
+                <h2 class="text-sm font-extrabold text-slate-900 truncate">${isStarredView ? '★ 별표 단어 (헷갈리는 단어)' : escapeHtml(activeWordGroup)}</h2>
                 <p class="text-[11px] text-slate-500">총 ${groupWords.length}개 단어</p>
               </div>
             </div>
-            <button onclick="deleteGroup('${escapeHtml(activeWordGroup).replace(/&#39;/g, "\\'")}')" class="px-3 py-2 rounded-xl bg-rose-50 text-rose-600 text-[11px] font-bold shrink-0">
-              그룹 삭제
-            </button>
+            ${!isStarredView ? `
+              <button onclick="deleteGroup('${escapeHtml(activeWordGroup).replace(/&#39;/g, "\\'")}')" class="px-3 py-2 rounded-xl bg-rose-50 text-rose-600 text-[11px] font-bold shrink-0">
+                그룹 삭제
+              </button>
+            ` : ''}
           </section>
 
           <section class="flex gap-2">
             <input type="text" placeholder="이 그룹에서 단어/뜻 검색" value="${escapeHtml(wordsSearch)}" oninput="wordsSearch=this.value; renderWordsListOnly()" class="flex-1 px-3.5 py-2.5 rounded-2xl bg-white border border-slate-200 text-xs font-medium outline-none" />
-            <button onclick="fcState.customMode=null; fcState.group='${escapeHtml(activeWordGroup).replace(/&#39;/g, "\\'")}'; buildFlashcardDeck(true); switchTab('flashcard')" class="px-3.5 py-2.5 rounded-2xl bg-brand-600 text-white text-xs font-bold shrink-0">
-              학습
+            <button onclick="switchTab('flashcard', { group: '${escapeHtml(activeWordGroup).replace(/&#39;/g, "\\'")}' })" class="px-3.5 py-2.5 rounded-2xl bg-brand-600 text-white text-xs font-bold shrink-0">
+              카드 보기
             </button>
           </section>
 
@@ -1486,12 +1395,22 @@
         <section class="bg-white rounded-3xl p-4 shadow-sm border border-slate-100 space-y-3">
           <div class="flex items-center justify-between px-1">
             <h2 class="text-sm font-extrabold text-slate-900">내 단어 그룹 (${groups.length})</h2>
-            ${appState.words.length > 0 ? `
-              <button onclick="openBackupModal(); openResetConfirm();" class="text-[11px] font-bold text-rose-500">전체 초기화</button>
-            ` : ''}
+            ${appState.words.length > 0 ? `<button onclick="openBackupModal(); openResetConfirm();" class="text-[11px] font-bold text-rose-500">전체 초기화</button>` : ''}
           </div>
+
+          <!-- 별표(헷갈리는 단어) 고정 그룹 -->
+          <button onclick="activeWordGroup=STARRED_GROUP_KEY; wordsSearch=''; render()" class="w-full flex items-center gap-3 p-3.5 rounded-2xl bg-amber-50/80 border border-amber-200/80 text-left">
+            <div class="w-9 h-9 rounded-xl bg-amber-100 text-amber-500 flex items-center justify-center shrink-0">
+              <i data-lucide="star" class="w-4 h-4" style="fill:#F59E0B;"></i>
+            </div>
+            <div class="min-w-0 flex-1">
+              <p class="text-sm font-bold text-amber-900">★ 별표 단어 (헷갈리는 단어)</p>
+              <p class="text-[11px] text-amber-700">${starredCount}개 단어 · 플래시카드에서 반복 보기</p>
+            </div>
+          </button>
+
           ${groups.length === 0 ? `
-            <p class="text-xs text-slate-400 text-center py-6">아직 추가된 단어 그룹이 없습니다.</p>
+            <p class="text-xs text-slate-400 text-center py-4">아직 추가된 파일 그룹이 없습니다.</p>
           ` : `
             <div class="space-y-2">
               ${groups.map(g => {
@@ -1536,9 +1455,7 @@
     }
 
     function renderWordsListHTML(list) {
-      if (!list.length) {
-        return `<div class="bg-white rounded-2xl p-6 text-center text-xs text-slate-400 border border-slate-100">표시할 단어가 없습니다.</div>`;
-      }
+      if (!list.length) return `<div class="bg-white rounded-2xl p-6 text-center text-xs text-slate-400 border border-slate-100">표시할 단어가 없습니다.</div>`;
       const sliced = list.slice(0, 300);
       const html = sliced.map(w => `
         <div class="bg-white rounded-2xl p-3.5 shadow-sm border border-slate-100 flex items-center justify-between gap-2">
@@ -1548,6 +1465,9 @@
             ${w.example ? `<p class="text-[11px] text-slate-400 mt-0.5 truncate">${escapeHtml(w.example)}</p>` : ''}
           </div>
           <div class="flex items-center gap-1 shrink-0">
+            <button onclick="toggleStar('${w.id}')" class="p-2 rounded-xl ${w.starred ? 'bg-amber-50 text-amber-500' : 'bg-slate-100 text-slate-400'}">
+              <i data-lucide="star" class="w-4 h-4" style="${w.starred ? 'fill:#F59E0B;' : ''}"></i>
+            </button>
             <button onclick="speakWord('${escapeHtml(w.word)}', true)" class="p-2 rounded-xl bg-slate-100 text-slate-600">
               <i data-lucide="volume-2" class="w-4 h-4"></i>
             </button>
@@ -1557,38 +1477,29 @@
           </div>
         </div>
       `).join('');
-      if (list.length > 300) {
-        return html + `<p class="text-center text-[11px] text-slate-400 py-2">성능 보호를 위해 상위 300개만 표시 중입니다. 검색으로 특정 단어를 찾아보세요.</p>`;
-      }
-      return html;
+      return list.length > 300
+        ? html + `<p class="text-center text-[11px] text-slate-400 py-2">성능 보호를 위해 상위 300개만 표시 중입니다. 검색으로 찾아보세요.</p>`
+        : html;
     }
 
     function renderWordsListOnly() {
       const container = document.getElementById('words-list-container');
       if (!container || activeWordGroup === null) return;
-      const groupWords = appState.words.filter(w => (w.group || '기본') === activeWordGroup);
+      const base = activeWordGroup === STARRED_GROUP_KEY
+        ? getStarredWords()
+        : appState.words.filter(w => (w.group || '기본') === activeWordGroup);
       const q = wordsSearch.trim().toLowerCase();
-      const filtered = groupWords.filter(w => !q || w.word.toLowerCase().includes(q) || w.meaning.toLowerCase().includes(q));
-      container.innerHTML = renderWordsListHTML(filtered);
+      container.innerHTML = renderWordsListHTML(base.filter(w => !q || w.word.toLowerCase().includes(q) || w.meaning.toLowerCase().includes(q)));
       if (window.lucide) window.lucide.createIcons();
     }
 
     /*************************************************************************
      * 6. Backup / Restore Modal
      *************************************************************************/
-    function openBackupModal() {
-      document.getElementById('backup-modal').classList.remove('hidden');
-      closeResetConfirm();
-    }
-    function closeBackupModal() {
-      document.getElementById('backup-modal').classList.add('hidden');
-    }
-    function openResetConfirm() {
-      document.getElementById('reset-confirm-box').classList.remove('hidden');
-    }
-    function closeResetConfirm() {
-      document.getElementById('reset-confirm-box').classList.add('hidden');
-    }
+    function openBackupModal() { document.getElementById('backup-modal').classList.remove('hidden'); closeResetConfirm(); }
+    function closeBackupModal() { document.getElementById('backup-modal').classList.add('hidden'); }
+    function openResetConfirm() { document.getElementById('reset-confirm-box').classList.remove('hidden'); }
+    function closeResetConfirm() { document.getElementById('reset-confirm-box').classList.add('hidden'); }
     function confirmResetAll() {
       appState = defaultState();
       activeWordGroup = null;
@@ -1604,9 +1515,7 @@
       const a = document.createElement('a');
       a.href = url;
       a.download = `vocabflow-backup-${getTodayStr()}.json`;
-      document.body.appendChild(a);
-      a.click();
-      document.body.removeChild(a);
+      document.body.appendChild(a); a.click(); document.body.removeChild(a);
       URL.revokeObjectURL(url);
       showToast('백업 JSON 파일을 저장했습니다!', 'success');
     }
@@ -1618,13 +1527,9 @@
       reader.onload = function (e) {
         try {
           const parsed = JSON.parse(e.target.result);
-          if (!parsed || !Array.isArray(parsed.words)) {
-            showToast('올바른 백업 파일이 아닙니다.', 'error');
-            return;
-          }
+          if (!parsed || !Array.isArray(parsed.words)) { showToast('올바른 백업 파일이 아닙니다.', 'error'); return; }
           appState = {
-            ...defaultState(),
-            ...parsed,
+            ...defaultState(), ...parsed,
             stats: { ...defaultState().stats, ...(parsed.stats || {}) },
             settings: { ...defaultState().settings, ...(parsed.settings || {}) }
           };
@@ -1641,6 +1546,7 @@
     }
 
     window.addEventListener('DOMContentLoaded', () => {
+      ensureTodayBatch();
       switchTab('home');
     });
   </script>
